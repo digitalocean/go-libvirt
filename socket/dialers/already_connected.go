@@ -6,7 +6,7 @@ import (
 
 // AlreadyConnected implements a dialer interface for a connection that was
 // established prior to initializing the socket object.  This exists solely
-// for backwards compatability with the previous implementation of Libvirt
+// for backwards compatibility with the previous implementation of Libvirt
 // that took an already established connection.
 type AlreadyConnected struct {
 	c net.Conn
