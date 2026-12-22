@@ -572,11 +572,23 @@ func changeFlagType(procName string, s *Structure, flagTypes map[string]ast.Expr
 	}
 }
 
-// bidirectionalStreamProcs lists read-stream procedures that libvirt actually
-// exposes as duplex streams but only annotates with @readstream. For each we
-// emit an additional wrapper that also wires the write direction.
-var bidirectionalStreamProcs = map[string]string{
-	"DomainOpenConsole": "DomainOpenConsoleBidirectional",
+// bidirectionalStreamProc describes an extra duplex-stream wrapper to emit for
+// a procedure that libvirt does not annotate as supporting both directions.
+type bidirectionalStreamProc struct {
+	Name string
+	// StreamIdx is the position at which the stream arguments are inserted
+	// into the generated function's argument list.
+	StreamIdx int
+}
+
+// bidirectionalStreamProcs lists procedures that libvirt actually exposes as
+// duplex streams but does not annotate with both @readstream and @writestream.
+// DomainOpenConsole only has @readstream. DomainOpenGraphics has no stream
+// annotations at all, even though the graphics connection is bidirectional.
+// For each we emit an additional wrapper that wires both stream directions.
+var bidirectionalStreamProcs = map[string]bidirectionalStreamProc{
+	"DomainOpenConsole":  {"DomainOpenConsoleBidirectional", 2},
+	"DomainOpenGraphics": {"DomainOpenGraphicsBidirectional", 2},
 }
 
 // addBidirectionalProcs adds bidirectional variants of each RPC call mentioned
@@ -584,13 +596,14 @@ var bidirectionalStreamProcs = map[string]string{
 func addBidirectionalProcs() {
 	var extra []Proc
 	for _, proc := range Gen.Procs {
-		newName, ok := bidirectionalStreamProcs[proc.Name]
-		if !ok || proc.ReadStreamIdx == -1 {
+		spec, ok := bidirectionalStreamProcs[proc.Name]
+		if !ok || spec.StreamIdx < 0 || spec.StreamIdx > len(proc.Args) {
 			continue
 		}
 		dup := proc
-		dup.Name = newName
-		dup.WriteStreamIdx = proc.ReadStreamIdx
+		dup.Name = spec.Name
+		dup.ReadStreamIdx = spec.StreamIdx
+		dup.WriteStreamIdx = spec.StreamIdx
 		extra = append(extra, dup)
 	}
 	Gen.Procs = append(Gen.Procs, extra...)

@@ -17442,3 +17442,27 @@ func (l *Libvirt) DomainOpenConsoleBidirectional(Dom Domain, DevName OptString, 
 	return
 }
 
+// DomainOpenGraphicsBidirectional is the go wrapper for REMOTE_PROC_DOMAIN_OPEN_GRAPHICS.
+func (l *Libvirt) DomainOpenGraphicsBidirectional(Dom Domain, Idx uint32, outStream io.Reader, inStream io.Writer, Flags DomainOpenGraphicsFlags) (err error) {
+	var buf []byte
+
+	args := DomainOpenGraphicsArgs {
+		Dom: Dom,
+		Idx: Idx,
+		Flags: Flags,
+	}
+
+	buf, err = encode(&args)
+	if err != nil {
+		return
+	}
+
+
+	_, err = l.requestStream(249, constants.Program, buf, outStream, inStream)
+	if err != nil {
+		return
+	}
+
+	return
+}
+
