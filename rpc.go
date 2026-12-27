@@ -270,6 +270,13 @@ func (l *Libvirt) requestStream(proc uint32, program uint32, payload []byte,
 
 	l.register(serial, c)
 	defer func() {
+		// Packets can still arrive for this call, and callback sends them
+		// while it holds cmux: keep receiving until deregister closes c.
+		go func() {
+			for range c {
+			}
+		}()
+
 		l.cmux.Lock()
 		defer l.cmux.Unlock()
 

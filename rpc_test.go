@@ -768,3 +768,36 @@ func TestDomainOpenConsoleBidirectionalStreamError(t *testing.T) {
 	}
 	<-serverDone
 }
+
+type slowFailingWriter struct{ err error }
+
+func (w slowFailingWriter) Write([]byte) (int, error) {
+	time.Sleep(50 * time.Millisecond) // the next packet reaches callback meanwhile
+	return 0, w.err
+}
+
+// A caller that returns while packets still arrive must not deadlock with
+// callback. See digitalocean/go-libvirt#241
+func TestStreamCallerReturnsEarly(t *testing.T) {
+	l, srv := setupConsoleTest(t)
+	go func() {
+		h, _, err := srv.readPacket()
+		if err != nil {
+			return
+		}
+		srv.writePacket(h.Serial, h.Procedure, socket.Reply, socket.StatusOK, nil)
+		for i := 0; i < 4; i++ {
+			srv.writePacket(h.Serial, h.Procedure, socket.Stream, socket.StatusContinue, []byte("data"))
+		}
+	}()
+
+	want := fmt.Errorf("writer failed")
+	done := make(chan error, 1)
+	go func() { done <- l.StorageVolDownload(StorageVol{}, slowFailingWriter{want}, 0, 16, 0) }()
+	select {
+	case err := <-done:
+		assert.Equal(t, want, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("StorageVolDownload did not return")
+	}
+}
