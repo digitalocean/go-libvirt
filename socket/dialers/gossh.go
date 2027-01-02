@@ -1,6 +1,9 @@
 package dialers
 
 import (
+	"cmp"
+	"crypto/ed25519"
+	"crypto/fips140"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,6 +12,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -317,16 +321,86 @@ func (s *SSH) checkHostKey(host string, remote net.Addr, key ssh.PublicKey) erro
 	return result
 }
 
+func keyTypeForHostKeyAlgo(algo string) string {
+	switch algo {
+	case ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512:
+		return ssh.KeyAlgoRSA
+	default:
+		return algo
+	}
+}
+
+func isCertAlgo(algo string) bool {
+	return strings.HasSuffix(algo, "-cert") || strings.Contains(algo, "-cert-")
+}
+
+var probeHostKey, _ = ssh.NewPublicKey(make(ed25519.PublicKey, ed25519.PublicKeySize))
+
+// hostKeyAlgorithms probes known_hosts with a fixed key to read the host's
+// saved keys from the mismatch error, then moves their algorithms ahead of
+// other plain algorithms while keeping certificates first and saved ECDSA
+// ahead of other saved types. It returns nil to keep Go's defaults when no
+// keys are saved for the host.
+func (s *SSH) hostKeyAlgorithms() []string {
+	if s.knownHostsFile == "" {
+		return nil
+	}
+
+	checkKnown, err := knownhosts.New(s.knownHostsFile)
+	if err != nil {
+		return nil
+	}
+
+	var keyErr *knownhosts.KeyError
+	addr := net.JoinHostPort(s.hostname, s.port)
+	if !errors.As(checkKnown(addr, &net.TCPAddr{IP: net.IPv4zero}, probeHostKey), &keyErr) || len(keyErr.Want) == 0 {
+		return nil
+	}
+
+	saved := make(map[string]bool, len(keyErr.Want))
+	for _, want := range keyErr.Want {
+		saved[want.Key.Type()] = true
+	}
+
+	rank := func(algo string) int {
+		if isCertAlgo(algo) {
+			return 0
+		}
+		if saved[keyTypeForHostKeyAlgo(algo)] {
+			switch algo {
+			case ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521:
+				return 1
+			default:
+				return 2
+			}
+		}
+		return 3
+	}
+
+	algos := ssh.SupportedAlgorithms().HostKeys
+	if !fips140.Enabled() {
+		algos = append(algos, ssh.InsecureAlgorithms().HostKeys...)
+	}
+	slices.SortStableFunc(algos, func(a, b string) int {
+		return cmp.Compare(rank(a), rank(b))
+	})
+	return algos
+}
+
 func (s *SSH) config() (*ssh.ClientConfig, error) {
 	hostKeyCallback := s.checkHostKey
+	var hostKeyAlgorithms []string
 	if s.insecureIgnoreHostKey {
 		hostKeyCallback = ssh.InsecureIgnoreHostKey() //nolint:gosec
+	} else {
+		hostKeyAlgorithms = s.hostKeyAlgorithms()
 	}
 	return &ssh.ClientConfig{
-		User:            s.username,
-		HostKeyCallback: hostKeyCallback,
-		Auth:            s.authMethods.authMethods(s),
-		Timeout:         s.dialTimeout,
+		User:              s.username,
+		HostKeyCallback:   hostKeyCallback,
+		HostKeyAlgorithms: hostKeyAlgorithms,
+		Auth:              s.authMethods.authMethods(s),
+		Timeout:           s.dialTimeout,
 	}, nil
 }
 
